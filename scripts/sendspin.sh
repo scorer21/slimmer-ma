@@ -9,6 +9,8 @@
 #
 # Never asks anything. Can be preset through the environment:
 #   OUTPUT        ALSA device (default: the card squeezelite used, as hw:CARD=...,DEV=0)
+#   AUDIO_FORMAT  preferred format, codec:rate:depth:channels, e.g. flac:48000:16:2. Default: 16 bit
+#                 if that is all a USB sound card can do, otherwise sendspin-cli decides.
 #   BUFFER_MS     audio kept queued, default 250. Raise it if the sound stutters.
 #   START_VOLUME  volume slimmer sets on startup, default 35. Below 100 % Sendspin is much
 #                 louder than squeezelite, 35 is roughly squeezelite's 70.
@@ -20,8 +22,9 @@ VERSION=1.0.0
 SHA256=8e841ffef1d504bedf1e80bf7e5126b7dacaa92ff92e87845f0bd2d22507257e
 URL=https://github.com/Sendspin/sendspin-cpp-cli/releases/download/v$VERSION/sendspin-cli-$VERSION-linux-armv6.deb
 
-# ETC and START_WAIT (seconds for the player to come up) only differ in the test
+# ETC, ASOUND and START_WAIT (seconds for the player to come up) only differ in the test
 ETC=${ETC:-/etc}
+ASOUND=${ASOUND:-/proc/asound}
 CONF=$ETC/sendspin-cli.conf
 SLIMMER=$ETC/default/slimmer
 BACKUP=$ETC/default/slimmer.vor-sendspin
@@ -67,16 +70,31 @@ ma() { # ma COMMAND ARGS_JSON - the token goes through stdin, so it never shows 
 			-d "{\"command\":\"$1\",\"message_id\":\"1\",\"args\":$2}" "http://$host:${port:-8095}/api"
 }
 
+card_format() { # card_format OUTPUT - format to prefer if the USB card only takes 16 bit, else empty
+	# sendspin-cli offers 24 bit even for such a card, and then discards the audio
+	local card stream playback rate
+	card=$(sed -nE 's/^[a-z]+:(CARD=)?([^,]+).*/\2/p' <<<"$1")
+	[[ "$card" =~ ^[0-9]+$ ]] && card=card$card
+	stream=$ASOUND/$card/stream0
+	[ -n "$card" ] && [ -f "$stream" ] || return 0
+	playback=$(sed -n '/^Playback:/,/^Capture:/p' "$stream")
+	[ "$(sed -nE 's/^ *Format: *//p' <<<"$playback" | sort -u)" = S16_LE ] || return 0
+	for rate in 48000 44100; do
+		if grep -qE "^ *Rates:.*\b$rate\b" <<<"$playback"; then echo "flac:$rate:16:2"; return 0; fi
+	done
+}
+
 umstellen() {
 	[ "$(dpkg --print-architecture)" = armhf ] || die "Das Paket ist fuer 32 Bit (armhf), hier laeuft $(dpkg --print-architecture)."
 	[ -f "$SLIMMER" ] || die "$SLIMMER fehlt, wurde die Box mit setup-pi.sh aufgesetzt?"
 	[ -f "$ETC/default/squeezelite" ] || die "$ETC/default/squeezelite fehlt."
 
-	local name card output deb
+	local name card output format deb
 	name=$(. "$ETC/default/squeezelite"; echo "${SL_NAME:-$(hostname)}")
 	card=$(. "$ETC/default/squeezelite"; sed -nE 's/.*CARD=([^,]+).*/\1/p' <<<"${SL_SOUNDCARD:-}")
 	output=${OUTPUT:-${card:+hw:CARD=$card,DEV=0}}
 	[ -n "$output" ] || die "Keine Soundkarte in $ETC/default/squeezelite, bitte mitgeben: OUTPUT=hw:1,0"
+	format=${AUDIO_FORMAT:-$(card_format "$output")}
 
 	# everything slow or fragile happens while squeezelite is still playing
 	if [ "$(dpkg-query -W -f '${Version}' sendspin-cli 2>/dev/null || true)" != "$VERSION-1" ]; then
@@ -99,12 +117,16 @@ name = $name
 output = $output
 buffer-ms = $BUFFER_MS
 control-socket = $SOCKET
+${format:+audio-format = $format}
 CONF
 
 	echo "==> squeezelite aus, Sendspin ein"
 	[ -f "$BACKUP" ] || cp -p "$SLIMMER" "$BACKUP"
 	trap 'echo "Hat nicht geklappt, stelle auf squeezelite zurueck." >&2; trap - EXIT; zurueck; exit 1' EXIT
-	systemctl disable --now squeezelite
+	# squeezelite is a SysV service, systemctl ignores --now for those
+	systemctl disable squeezelite
+	systemctl stop squeezelite
+	! systemctl is-active --quiet squeezelite || die "squeezelite laesst sich nicht stoppen."
 	systemctl enable --now avahi-daemon
 	systemctl enable sendspin-cli
 	systemctl restart sendspin-cli
@@ -175,7 +197,8 @@ zurueck() {
 	echo "==> Sendspin aus, squeezelite ein"
 	systemctl disable --now sendspin-cli || true
 	if [ -f "$BACKUP" ]; then mv "$BACKUP" "$SLIMMER"; fi
-	systemctl enable --now squeezelite
+	systemctl enable squeezelite
+	systemctl start squeezelite
 	systemctl restart slimmer
 	echo "squeezelite laeuft wieder. sendspin-cli bleibt installiert, die Kopplung auch."
 }
