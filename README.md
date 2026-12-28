@@ -144,3 +144,20 @@ sudo bash setup-pi.sh
 
 `--input` takes a comma separated list of input devices, `all` opens every `/dev/input/event*`.
 Relative events of a rotary encoder (`REL_X`) are handled like the left and right keys.
+
+### Sendspin instead of squeezelite
+
+`scripts/sendspin.sh` switches such a player to [Sendspin](https://github.com/Sendspin/sendspin-cpp-cli) and back.
+squeezelite is only disabled, not removed. The package is the ARMv6 build of sendspin-cli 1.0.0, pinned by checksum.
+
+```
+curl -fsSL https://raw.githubusercontent.com/scorer21/slimmer-ma/master/scripts/sendspin.sh -o sendspin.sh
+sudo bash sendspin.sh umstellen   # install, squeezelite off, Sendspin on
+sudo bash sendspin.sh code        # shows the code when you start pairing the player in Music Assistant
+sudo bash sendspin.sh fertig      # check the player id for slimmer, restart slimmer
+sudo bash sendspin.sh zurueck     # back to squeezelite
+```
+
+If the switch fails, the script goes back to squeezelite by itself. Below 100 % Sendspin is much louder than
+squeezelite, so slimmer starts with volume 35 instead of 70 (`START_VOLUME`). If the sound stutters, run
+`umstellen` again with a larger `BUFFER_MS` (default 250). sendspin-cli saves every volume change to the SD card.
