@@ -30,3 +30,21 @@ jobs:
           cmake -S . -B ../build -DCMAKE_BUILD_TYPE=MinSizeRel
           make -C ../build -j"$(nproc)"
           ../build/slimmer --help
+  sendspin:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl python3 shellcheck
+          curl -fsSL https://github.com/Sendspin/sendspin-cpp-cli/releases/download/v1.0.0/sendspin-cli-1.0.0-linux-x86_64.deb -o /tmp/sendspin-cli.deb
+          echo "59e1a8d666c0e264e56aebb665a1aa58f5615105ccc08014a94f080baad774cd  /tmp/sendspin-cli.deb" | sha256sum -c -
+          apt-get install -y --no-install-recommends /tmp/sendspin-cli.deb
+      - name: shellcheck
+        run: shellcheck -S warning -e SC1090 scripts/sendspin.sh scripts/test-sendspin.sh
+      - name: Test with a stub
+        run: bash scripts/test-sendspin.sh
+      - name: Test with the real player
+        run: REAL_PLAYER=1 bash scripts/test-sendspin.sh
