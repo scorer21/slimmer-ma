@@ -161,3 +161,7 @@ sudo bash sendspin.sh zurueck     # back to squeezelite
 If the switch fails, the script goes back to squeezelite by itself. Below 100 % Sendspin is much louder than
 squeezelite, so slimmer starts with volume 35 instead of 70 (`START_VOLUME`). If the sound stutters, run
 `umstellen` again with a larger `BUFFER_MS` (default 250). sendspin-cli saves every volume change to the SD card.
+
+A USB sound card that only takes 16 bit gets a matching `audio-format` in `/etc/sendspin-cli.conf`, otherwise
+sendspin-cli may accept 24 bit and stay silent. `umstellen` rewrites that file, so set your own format with
+`AUDIO_FORMAT=flac:48000:16:2`.

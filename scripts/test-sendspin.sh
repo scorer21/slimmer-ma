@@ -9,8 +9,8 @@ set -euo pipefail
 SCRIPT=$(cd "$(dirname "$0")" && pwd)/sendspin.sh
 T=$(mktemp -d)
 trap 'kill $(cat "$T"/*.pid 2>/dev/null) 2>/dev/null || true; rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/etc/default"
-export T ETC="$T/etc"
+mkdir -p "$T/bin" "$T/etc/default" "$T/asound/Device" "$T/asound/card1" "$T/asound/card2"
+export T ETC="$T/etc" ASOUND="$T/asound"
 
 stub() { cat > "$T/bin/$1"; chmod +x "$T/bin/$1"; }
 fail() { echo "NICHT OK: $*"; exit 1; }
@@ -24,6 +24,12 @@ stub journalctl <<<$'#!/bin/bash\n[ ! -f "$T/player.log" ] || cat "$T/player.log
 stub systemctl <<'STUB'
 #!/bin/bash
 echo "$*" >> "$T/systemctl.log"
+# like the real one with a SysV service: enable and disable ignore --now
+case "$*" in
+	"start squeezelite") touch "$T/squeezelite.running" ;;
+	"stop squeezelite") [ "${STUCK:-}" = 1 ] || rm -f "$T/squeezelite.running" ;;
+	"is-active --quiet squeezelite") [ -f "$T/squeezelite.running" ]; exit ;;
+esac
 if [ "$*" = "restart sendspin-cli" ] && [ "${REAL_PLAYER:-}" = 1 ]; then
 	"$REAL" --config "$ETC/sendspin-cli.conf" --control-socket "$T/control.sock" \
 		--state-dir "$T" > "$T/player.log" 2>&1 &
@@ -49,6 +55,29 @@ SL_NAME="Test Box"
 SL_SOUNDCARD="sysdefault:CARD=Device"
 SB_EXTRA_ARGS="-a 80:4::1 -m aa:bb:cc:dd:ee:ff"
 CONF
+# the USB card of the first real box: 16 bit only. Its microphone must not matter.
+cat > "$T/asound/Device/stream0" <<'CARD'
+USB Audio Device at usb-20980000.usb-1.3, full speed : USB Audio
+
+Playback:
+  Status: Stop
+  Interface 1
+    Altset 1
+    Format: S16_LE
+    Channels: 2
+    Rates: 48000, 44100
+
+Capture:
+  Status: Stop
+  Interface 2
+    Altset 1
+    Format: S24_3LE
+    Channels: 1
+    Rates: 48000, 44100
+CARD
+sed 's/48000, //' "$T/asound/Device/stream0" > "$T/asound/card1/stream0"
+sed 's/S16_LE/S24_3LE/' "$T/asound/Device/stream0" > "$T/asound/card2/stream0"
+touch "$T/squeezelite.running"
 cat > "$T/fake_ma.py" <<'PY'
 import http.server, json, os
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -82,11 +111,13 @@ status() { printf 'version=1\nname=Test Box\nclient_id=abc\n%s\n' "$@" > "$T/sta
 
 echo "umstellen"
 status connected=0
-if [ "${REAL_PLAYER:-}" = 1 ]; then export OUTPUT=null; fi
+if [ "${REAL_PLAYER:-}" = 1 ]; then export OUTPUT=null AUDIO_FORMAT=flac:48000:16:2; fi
 run umstellen || { cat "$T/out"; fail umstellen; }
 has "$T/etc/sendspin-cli.conf" "output = ${OUTPUT:-hw:CARD=Device,DEV=0}"
 has "$T/etc/sendspin-cli.conf" "name = Test Box"
-has "$T/systemctl.log" "disable --now squeezelite"
+has "$T/etc/sendspin-cli.conf" "audio-format = flac:48000:16:2"
+has "$T/systemctl.log" "disable squeezelite"
+[ ! -f "$T/squeezelite.running" ] || fail "squeezelite laeuft noch"
 has "$SL" "--volume 35 --encoding"
 if [ "${REAL_PLAYER:-}" = 1 ]; then
 	"$REAL" status-kv --control-socket "$T/control.sock" > "$T/real"
@@ -95,6 +126,7 @@ if [ "${REAL_PLAYER:-}" = 1 ]; then
 	for key in connected trust paired_servers pairing_code; do has "$T/real" "$key="; done
 	kill "$(cat "$T/player.pid")"
 	export REAL_PLAYER=0
+	unset OUTPUT AUDIO_FORMAT
 else
 	has "$T/player-calls.log" "player-vol 35"
 fi
@@ -130,13 +162,35 @@ echo "zurueck"
 run zurueck || { cat "$T/out"; fail zurueck; }
 cmp "$SL" "$T/original" || fail "slimmer-Konfiguration nicht wiederhergestellt"
 [ "$(stat -c %a "$SL")" = 600 ] || fail "Rechte veraendert"
-has "$T/systemctl.log" "enable --now squeezelite"
+has "$T/systemctl.log" "enable squeezelite"
+[ -f "$T/squeezelite.running" ] || fail "squeezelite laeuft nicht wieder"
 
 echo "umstellen scheitert, automatisch zurueck"
 : > "$T/systemctl.log"
 : > "$T/status"
 ! START_WAIT=2 run umstellen || fail "umstellen ohne laufenden Player"
 cmp "$SL" "$T/original" || fail "nach Fehlschlag nicht wiederhergestellt"
-has "$T/systemctl.log" "enable --now squeezelite"
+has "$T/systemctl.log" "enable squeezelite"
+[ -f "$T/squeezelite.running" ] || fail "squeezelite laeuft nicht wieder"
+
+echo "squeezelite laesst sich nicht stoppen, automatisch zurueck"
+: > "$T/systemctl.log"
+status connected=0
+! STUCK=1 run umstellen || fail "umstellen trotz laufendem squeezelite"
+has "$T/out" "laesst sich nicht stoppen"
+cmp "$SL" "$T/original" || fail "nach Fehlschlag nicht wiederhergestellt"
+! grep -q "restart sendspin-cli" "$T/systemctl.log" || fail "Sendspin trotzdem gestartet"
+
+echo "Format passend zur Karte"
+format() { # format EXPECTED [ENV...]
+	env "${@:2}" bash "$SCRIPT" umstellen > "$T/out" 2>&1 || { cat "$T/out"; fail "umstellen ${*:2}"; }
+	[ "$(sed -n 's/^audio-format = //p' "$T/etc/sendspin-cli.conf")" = "$1" ] || fail "Format bei ${*:2}"
+}
+format flac:44100:16:2 OUTPUT=hw:1,0
+format "" OUTPUT=hw:2,0
+format "" OUTPUT=hw:3,0
+format "" OUTPUT=null
+format pcm:44100:16:2 AUDIO_FORMAT=pcm:44100:16:2
+format flac:48000:16:2 OUTPUT=hw:CARD=Device,DEV=0
 
 echo "alles ok"
